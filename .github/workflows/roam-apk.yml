@@ -1,0 +1,103 @@
+name: Build Roam FM APK
+
+on:
+  push:
+    branches:
+      - '**'
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Build Android Release APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node, Java & Dependencies
+        uses: ./.github/actions/setup
+
+      - name: Build Signed Release APK
+        env:
+          DISABLE_SVG: 1
+          KEYSTORE_STORE_FILE_BASE64: ${{ secrets.KEYSTORE_STORE_FILE_BASE64 }}
+          KEYSTORE_STORE_FILE: ${{ secrets.KEYSTORE_STORE_FILE }}
+          KEYSTORE_KEY_ALIAS: ${{ secrets.KEYSTORE_KEY_ALIAS }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEYSTORE_KEY_PASSWORD: ${{ secrets.KEYSTORE_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd android
+          chmod +x gradlew
+
+          CLEANUP_KEYSTORE=""
+          if [ -n "$KEYSTORE_STORE_FILE_BASE64" ]; then
+            echo "Using repository secret keystore..."
+            STORE_FILE="${KEYSTORE_STORE_FILE:-release.keystore}"
+            echo "$KEYSTORE_STORE_FILE_BASE64" | base64 --decode > "app/$STORE_FILE"
+            KEY_ALIAS="$KEYSTORE_KEY_ALIAS"
+            STORE_PASS="$KEYSTORE_PASSWORD"
+            KEY_PASS="$KEYSTORE_KEY_PASSWORD"
+            CLEANUP_KEYSTORE="app/$STORE_FILE"
+          elif [ -f "app/debug.keystore" ]; then
+            echo "No secret keystore configured; using bundled android/app/debug.keystore..."
+            STORE_FILE="debug.keystore"
+            KEY_ALIAS="androiddebugkey"
+            STORE_PASS="android"
+            KEY_PASS="android"
+          else
+            echo "Generating temporary keystore via keytool..."
+            STORE_FILE="roam-auto.keystore"
+            KEY_ALIAS="roamkey"
+            STORE_PASS="roam123456"
+            KEY_PASS="roam123456"
+            keytool -genkeypair -v -storetype PKCS12 \
+              -keystore "app/$STORE_FILE" \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$STORE_PASS" -keypass "$KEY_PASS" \
+              -dname "CN=LXMusicRoam, OU=Mobile, O=LXMusic, L=SH, S=SH, C=CN"
+            CLEANUP_KEYSTORE="app/$STORE_FILE"
+          fi
+
+          trap 'if [ -n "$CLEANUP_KEYSTORE" ]; then rm -f "$CLEANUP_KEYSTORE"; fi' EXIT
+
+          ./gradlew assembleRelease \
+            -PreactNativeArchitectures=arm64-v8a,armeabi-v7a \
+            -PMYAPP_UPLOAD_STORE_FILE="$STORE_FILE" \
+            -PMYAPP_UPLOAD_KEY_ALIAS="$KEY_ALIAS" \
+            -PMYAPP_UPLOAD_STORE_PASSWORD="$STORE_PASS" \
+            -PMYAPP_UPLOAD_KEY_PASSWORD="$KEY_PASS"
+
+          ls -lh app/build/outputs/apk/release/*.apk
+
+      - name: Upload APK Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: lx-music-roam-apk
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: roam-latest
+          target_commitish: ${{ github.sha }}
+          name: 洛雪音乐 - 全网漫游FM定制版
+          body: |
+            全自动构建的「全网漫游 FM（带本地自适应推荐画像）」定制版 APK。
+            - 推荐主流真机优先下载 `*-arm64-v8a.apk`；兼容旧设备或不确定架构时请下载 `*-universal.apk`。
+            - 提交：`${{ github.sha }}`
+            - 分支：`${{ github.ref_name }}`
+          make_latest: true
+          prerelease: false
+          draft: false
+          files: android/app/build/outputs/apk/release/*.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

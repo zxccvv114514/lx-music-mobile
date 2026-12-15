@@ -3,6 +3,7 @@ import { Icon } from '@/components/common/Icon'
 import { useIsPlay } from '@/store/player/hook'
 import { useTheme } from '@/store/theme/hook'
 import { playNext, playPrev, togglePlay } from '@/core/player/player'
+import { dislikeCurrentRoamMusic, useRoamStatus } from '@/core/roam'
 import { createStyle } from '@/utils/tools'
 import { useHorizontalMode } from '@/utils/hooks'
 
@@ -12,6 +13,19 @@ const handlePlayPrev = () => {
 }
 const handlePlayNext = () => {
   void playNext()
+}
+const handleDislike = () => {
+  void dislikeCurrentRoamMusic()
+}
+
+const DislikeBtn = () => {
+  const theme = useTheme()
+
+  return (
+    <TouchableOpacity style={styles.dislikeBtn} activeOpacity={0.5} onPress={handleDislike}>
+      <Icon name='close' color={theme['c-button-font']} size={20} />
+    </TouchableOpacity>
+  )
 }
 
 const PlayPrevBtn = () => {
@@ -47,6 +61,7 @@ const TogglePlayBtn = () => {
 
 export default () => {
   const isHorizontalMode = useHorizontalMode()
+  const { active: isRoamActive } = useRoamStatus()
   return (
     <>
       {/* <TouchableOpacity activeOpacity={0.5} onPress={toggleNextPlayMode}>
@@ -57,6 +72,7 @@ export default () => {
     */}
       {/* {btnPrev} */}
       { isHorizontalMode ? <PlayPrevBtn /> : null }
+      { isRoamActive ? <DislikeBtn /> : null }
       <TogglePlayBtn />
       <PlayNextBtn />
     </>
@@ -72,6 +88,14 @@ const styles = createStyle({
     alignItems: 'center',
 
     // backgroundColor: '#ccc',
+    shadowOpacity: 1,
+    textShadowRadius: 1,
+  },
+  dislikeBtn: {
+    width: 36,
+    height: 46,
+    justifyContent: 'center',
+    alignItems: 'center',
     shadowOpacity: 1,
     textShadowRadius: 1,
   },
