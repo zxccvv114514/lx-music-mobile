@@ -4,7 +4,6 @@ import { View, StyleSheet, TouchableOpacity } from 'react-native'
 
 import { Icon } from '@/components/common/Icon'
 import { pop } from '@/navigation'
-import { useTheme } from '@/store/theme/hook'
 import { usePlayerMusicInfo } from '@/store/player/hook'
 import Text from '@/components/common/Text'
 import { scaleSizeH } from '@/utils/pixelRatio'
@@ -13,19 +12,20 @@ import commonState from '@/store/common/state'
 import CommentBtn from './CommentBtn'
 import Btn from './Btn'
 import SettingPopup, { type SettingPopupType } from '../../components/SettingPopup'
+import RoamSourcePill from '../../components/RoamSourcePill'
+import { cyclePictorialMode, saveCurrentPictorialToGallery } from '@/core/roam/pictorial'
 import DesktopLyricBtn from './DesktopLyricBtn'
 
-export const HEADER_HEIGHT = scaleSizeH(_HEADER_HEIGHT)
+export const HEADER_HEIGHT = scaleSizeH(_HEADER_HEIGHT + 14)
 
 const Title = () => {
-  const theme = useTheme()
   const musicInfo = usePlayerMusicInfo()
-
 
   return (
     <View style={styles.titleContent}>
-      <Text numberOfLines={1} style={styles.title} size={14}>{musicInfo.name}</Text>
-      <Text numberOfLines={1} style={styles.title} size={12} color={theme['c-font-label']}>{musicInfo.singer}</Text>
+      <Text numberOfLines={1} style={styles.title} size={14} color="#ffffff">{musicInfo.name}</Text>
+      <Text numberOfLines={1} style={styles.subtitle} size={12} color="rgba(255,255,255,0.78)">{musicInfo.singer}</Text>
+      <RoamSourcePill />
     </View>
   )
 }
@@ -39,14 +39,19 @@ export default memo(() => {
   const showSetting = () => {
     popupRef.current?.show()
   }
+  const handleSaveWallpaper = () => {
+    void saveCurrentPictorialToGallery()
+  }
 
   return (
     <View style={{ height: HEADER_HEIGHT }} nativeID={NAV_SHEAR_NATIVE_IDS.playDetail_header}>
       <View style={styles.container}>
         <TouchableOpacity onPress={back} style={{ ...styles.button, width: HEADER_HEIGHT }}>
-          <Icon name="chevron-left" size={18} />
+          <Icon name="chevron-left" size={18} color="#ffffff" />
         </TouchableOpacity>
         <Title />
+        <Btn icon="album" onPress={cyclePictorialMode} />
+        <Btn icon="download-2" onPress={handleSaveWallpaper} />
         <DesktopLyricBtn />
         <CommentBtn />
         <Btn icon="slider" onPress={showSetting} />
@@ -77,8 +82,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   title: {
-    // flex: 1,
-    // textAlign: 'center',
+    textShadowColor: 'rgba(0, 0, 0, 0.55)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 3,
+  },
+  subtitle: {
+    textShadowColor: 'rgba(0, 0, 0, 0.45)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 2,
   },
   icon: {
     paddingLeft: 4,

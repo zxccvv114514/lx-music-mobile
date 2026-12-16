@@ -1,37 +1,46 @@
 import { memo, useState, useRef, useMemo, useEffect } from 'react'
-import { View, AppState } from 'react-native'
+import { Animated, View, AppState } from 'react-native'
 
 import Header from './components/Header'
-// import Aside from './components/Aside'
-// import Main from './components/Main'
 import Player from './Player'
 import PagerView, { type PagerViewOnPageSelectedEvent } from 'react-native-pager-view'
 import Pic from './Pic'
 import Lyric from './Lyric'
+import PictorialBackground from '../components/PictorialBackground'
+import WeatherParticleLayer from '../components/WeatherParticleLayer'
+import GodCommentCard from '../components/GodCommentCard'
+import { BlankFrameView, HeartBloomView } from '../components/ImmersiveFrameOverlay'
+import { useImmersiveGestures } from '../components/useImmersiveGestures'
 import { screenkeepAwake, screenUnkeepAwake } from '@/utils/nativeModules/utils'
 import commonState, { type InitState as CommonState } from '@/store/common/state'
 import { createStyle } from '@/utils/tools'
-// import { useTheme } from '@/store/theme/hook'
 
 const LyricPage = ({ activeIndex }: { activeIndex: number }) => {
-  const initedRef = useRef(false)
+  const initedRef = useRef(true)
   const lyric = useMemo(() => <Lyric />, [])
   switch (activeIndex) {
-    // case 3:
     case 1:
       if (!initedRef.current) initedRef.current = true
       return lyric
     default:
       return initedRef.current ? lyric : null
   }
-  // return activeIndex == 0 || activeIndex == 1 ? setting : null
 }
 
-// global.iskeep = false
 export default memo(({ componentId }: { componentId: string }) => {
-  // const theme = useTheme()
-  const [pageIndex, setPageIndex] = useState(0)
-  const showLyricRef = useRef(false)
+  // 默认直接进入全屏歌词页（index = 1）
+  const [pageIndex, setPageIndex] = useState(1)
+  const showLyricRef = useRef(true)
+
+  const {
+    frameMode,
+    controlsOpacity,
+    heartScale,
+    heartOpacity,
+    panHandlers,
+    onStageTouchStart,
+    onStageTouchEnd,
+  } = useImmersiveGestures()
 
   const onPageSelected = ({ nativeEvent }: PagerViewOnPageSelectedEvent) => {
     setPageIndex(nativeEvent.position)
@@ -44,6 +53,7 @@ export default memo(({ componentId }: { componentId: string }) => {
   }
 
   useEffect(() => {
+    screenkeepAwake()
     let appstateListener = AppState.addEventListener('change', (state) => {
       switch (state) {
         case 'active':
@@ -71,51 +81,102 @@ export default memo(({ componentId }: { componentId: string }) => {
   }, [])
 
   return (
-    <>
-      <Header />
-      <View style={styles.container}>
-        <PagerView
-          onPageSelected={onPageSelected}
-          // onPageScrollStateChanged={onPageScrollStateChanged}
-          style={styles.pagerView}
+    <View style={styles.root}>
+      <PictorialBackground />
+      <WeatherParticleLayer />
+
+      <View
+        style={styles.foreground}
+        {...panHandlers}
+      >
+        <Animated.View
+          style={{ opacity: controlsOpacity }}
+          pointerEvents={frameMode ? 'none' : 'auto'}
         >
-          <View collapsable={false}>
-            <Pic componentId={componentId} />
+          <Header />
+        </Animated.View>
+
+        <View
+          style={styles.container}
+          onTouchStart={onStageTouchStart}
+          onTouchEnd={onStageTouchEnd}
+        >
+          <Animated.View
+            style={[styles.stageWrap, { opacity: controlsOpacity }]}
+            pointerEvents={frameMode ? 'none' : 'auto'}
+          >
+            <PagerView
+              initialPage={1}
+              scrollEnabled={pageIndex === 0}
+              onPageSelected={onPageSelected}
+              style={styles.pagerView}
+            >
+              <View collapsable={false}>
+                <Pic componentId={componentId} />
+              </View>
+              <View collapsable={false}>
+                <LyricPage activeIndex={pageIndex} />
+              </View>
+            </PagerView>
+            <View
+              onTouchStart={(e) => { e.stopPropagation() }}
+              onTouchEnd={(e) => { e.stopPropagation() }}
+            >
+              <GodCommentCard />
+            </View>
+          </Animated.View>
+        </View>
+
+        <Animated.View
+          style={{ opacity: controlsOpacity }}
+          pointerEvents={frameMode ? 'none' : 'auto'}
+        >
+          <Player />
+        </Animated.View>
+
+        {frameMode && (
+          <View
+            style={styles.frameTapLayer}
+            onTouchStart={onStageTouchStart}
+            onTouchEnd={onStageTouchEnd}
+          >
+            <BlankFrameView visible={frameMode} />
           </View>
-          <View collapsable={false}>
-            <LyricPage activeIndex={pageIndex} />
-          </View>
-        </PagerView>
-        {/* <View style={styles.pageIndicator} nativeID={NAV_SHEAR_NATIVE_IDS.playDetail_pageIndicator}>
-          <View style={{ ...styles.pageIndicatorItem, backgroundColor: pageIndex == 0 ? theme['c-primary-light-100-alpha-700'] : theme['c-primary-alpha-900'] }}></View>
-          <View style={{ ...styles.pageIndicatorItem, backgroundColor: pageIndex == 1 ? theme['c-primary-light-100-alpha-700'] : theme['c-primary-alpha-900'] }}></View>
-        </View> */}
-        <Player />
+        )}
       </View>
-    </>
+
+      <HeartBloomView scale={heartScale} opacity={heartOpacity} />
+    </View>
   )
 })
 
 const styles = createStyle({
+  root: {
+    flex: 1,
+    position: 'relative',
+  },
+  foreground: {
+    flex: 1,
+    flexDirection: 'column',
+  },
   container: {
+    flex: 1,
+    flexDirection: 'column',
+    position: 'relative',
+  },
+  stageWrap: {
     flex: 1,
     flexDirection: 'column',
   },
   pagerView: {
     flex: 1,
   },
-  // pageIndicator: {
-  //   flex: 0,
-  //   flexDirection: 'row',
-  //   justifyContent: 'center',
-  //   paddingTop: 10,
-  //   // backgroundColor: 'rgba(0,0,0,0.1)',
-  // },
-  // pageIndicatorItem: {
-  //   height: 3,
-  //   width: '5%',
-  //   marginLeft: 2,
-  //   marginRight: 2,
-  //   borderRadius: 2,
-  // },
+  frameTapLayer: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
+    zIndex: 25,
+  },
 })

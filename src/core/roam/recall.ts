@@ -1,20 +1,29 @@
+import { LIST_IDS } from '@/config/constant'
 import { hasDislike } from '@/core/dislikeList'
 import { getBoardsList, getListDetail as getBoardListDetail } from '@/core/leaderboard'
+import { getListMusics, getUserLists } from '@/core/list'
 import { getList as getSongListPage, getListDetail as getSongListDetail, getSortList, getTags as getSongListTags } from '@/core/songlist'
 import type { BoardItem } from '@/store/leaderboard/state'
 import type { TagInfo, TagInfoItem } from '@/store/songlist/state'
 import { toNewMusicInfo } from '@/utils'
 import musicSdk from '@/utils/musicSdk'
 import {
+  formatTrackReasonText,
+  getCurrentTimeSlot,
   getMusicFingerprint,
   getPositiveSingers,
   getPositiveTags,
+  getPrimarySingerKey,
   getProfileSnapshot,
   getSingerMinScore,
   getTagScore,
+  inferMusicTags,
   isInHistory,
-  splitSingers,
+  isSingerInCooldown,
+  isSnoozed,
+  recordRecentSinger,
 } from './profile'
+import { buildSimilarCandidates, fetchSimilarRawSongs } from './similar'
 import { ROAM_SOURCES, type RoamCandidate, type RoamSource } from './types'
 
 const SEED_TAGS = [
@@ -42,6 +51,8 @@ const REQUEST_TIMEOUT_MS = 8000
 
 const cachedTags: Partial<Record<'wy' | 'tx', TagInfo<'wy' | 'tx'>>> = {}
 const cachedBoards: Partial<Record<RoamSource, BoardItem[]>> = {}
+
+let newSongsSinceNostalgia = 0
 
 export const parseIntervalToSeconds = (interval?: string | null): number => {
   if (!interval || typeof interval !== 'string') return 0
@@ -148,6 +159,7 @@ const findTagItem = (tagInfo: TagInfo<'wy' | 'tx'>, tagName: string): TagInfoIte
 }
 
 const getAvailableExploreTagNames = async(): Promise<string[]> => {
+  const slot = getCurrentTimeSlot()
   const tagSet = new Set<string>(SEED_TAGS)
   const [wyTags, txTags] = await Promise.all([
     loadPlaylistTags('wy'),
@@ -164,14 +176,15 @@ const getAvailableExploreTagNames = async(): Promise<string[]> => {
       }
     }
   }
-  return Array.from(tagSet).filter(tag => getTagScore(tag) > -4)
+  return Array.from(tagSet).filter(tag => getTagScore(tag, slot) > -4)
 }
 
-const isValidRoamSong = (
+export const isValidRoamSong = (
   song: LX.Music.MusicInfoOnline,
   seenIds: Set<string>,
   seenFps: Set<string>,
   excludeIds?: Set<string>,
+  options: { skipArtistCooldown?: boolean } = {},
 ): boolean => {
   if (!song?.id || !song.name) return false
   if (excludeIds?.has(song.id)) return false
@@ -179,8 +192,10 @@ const isValidRoamSong = (
   const fp = getMusicFingerprint(song)
   if (fp.length > 1 && seenFps.has(fp)) return false
   if (isInHistory(song)) return false
+  if (isSnoozed(song)) return false
   if (hasDislike(song)) return false
   if (getSingerMinScore(song.singer) <= -5) return false
+  if (!options.skipArtistCooldown && isSingerInCooldown(song.singer)) return false
   if (DIRTY_TITLE_RXP.test(song.name)) return false
 
   const durationSec = parseIntervalToSeconds(song.interval)
@@ -249,7 +264,9 @@ const fetchSongsByTag = async(tagName: string): Promise<{ songs: LX.Music.MusicI
   return { songs: [], tag: tagName }
 }
 
-const fetchSongsFromRandomBoard = async(preferredSource?: RoamSource): Promise<{ songs: LX.Music.MusicInfoOnline[], tag?: string }> => {
+const fetchSongsFromRandomBoard = async(
+  preferredSource?: RoamSource,
+): Promise<{ songs: LX.Music.MusicInfoOnline[], tag?: string, boardName?: string }> => {
   const sources = preferredSource
     ? [preferredSource, ...shuffleArray(ROAM_SOURCES.filter(s => s !== preferredSource))]
     : shuffleArray([...ROAM_SOURCES])
@@ -268,7 +285,7 @@ const fetchSongsFromRandomBoard = async(preferredSource?: RoamSource): Promise<{
       }
       if (detail?.list?.length) {
         const boardTag = SEED_TAGS.find(t => board.name.includes(t))
-        return { songs: detail.list, tag: boardTag }
+        return { songs: detail.list, tag: boardTag, boardName: board.name }
       }
     } catch {
       // 降级尝试下一个平台
@@ -300,10 +317,13 @@ const recallChannelSinger = async(quota: number): Promise<RoamCandidate[]> => {
           list = await searchBySingerDirect(singer, 1, source)
         }
         if (list.length) {
-          return shuffleArray(list).map(musicInfo => ({
-            musicInfo,
-            meta: { channel: 'singer' as const, seedSinger: singer },
-          }))
+          return shuffleArray(list).map(musicInfo => {
+            const meta = { channel: 'singer' as const, seedSinger: singer }
+            return {
+              musicInfo,
+              meta: { ...meta, reasonText: formatTrackReasonText(meta) },
+            }
+          })
         }
       } catch {
         // 切下一源重试
@@ -320,25 +340,33 @@ const recallChannelSinger = async(quota: number): Promise<RoamCandidate[]> => {
   return shuffleArray(out)
 }
 
-const recallChannelTag = async(quota: number): Promise<RoamCandidate[]> => {
-  const positiveTags = getPositiveTags()
-  if (!positiveTags.length || quota <= 0) return []
+const recallChannelTag = async(quota: number, forcedTag?: string): Promise<RoamCandidate[]> => {
+  if (quota <= 0) return []
 
   const chosenTags: string[] = []
-  const maxPick = Math.min(2, positiveTags.length)
-  for (let i = 0; i < maxPick; i++) {
-    const picked = pickWeighted(positiveTags)
-    if (picked && !chosenTags.includes(picked.name)) {
-      chosenTags.push(picked.name)
+  if (forcedTag) {
+    chosenTags.push(forcedTag)
+  } else {
+    const positiveTags = getPositiveTags()
+    if (!positiveTags.length) return []
+    const maxPick = Math.min(2, positiveTags.length)
+    for (let i = 0; i < maxPick; i++) {
+      const picked = pickWeighted(positiveTags)
+      if (picked && !chosenTags.includes(picked.name)) {
+        chosenTags.push(picked.name)
+      }
     }
   }
 
   const tasks = chosenTags.map(async(tagName) => {
     const { songs, tag } = await fetchSongsByTag(tagName)
-    return shuffleArray(songs).map(musicInfo => ({
-      musicInfo,
-      meta: { channel: 'tag' as const, tag },
-    }))
+    return shuffleArray(songs).map(musicInfo => {
+      const meta = { channel: 'tag' as const, tag }
+      return {
+        musicInfo,
+        meta: { ...meta, reasonText: formatTrackReasonText(meta) },
+      }
+    })
   })
 
   const results = await Promise.allSettled(tasks)
@@ -352,27 +380,31 @@ const recallChannelTag = async(quota: number): Promise<RoamCandidate[]> => {
 const recallChannelExplore = async(sourceCount = 2): Promise<RoamCandidate[]> => {
   const tasks: Array<Promise<RoamCandidate[]>> = []
 
-  // 一路走五大平台随机榜单
   const boardSources = shuffleArray([...ROAM_SOURCES]).slice(0, Math.max(1, sourceCount))
   for (const src of boardSources) {
     tasks.push((async() => {
-      const { songs, tag } = await fetchSongsFromRandomBoard(src)
-      return shuffleArray(songs).map(musicInfo => ({
-        musicInfo,
-        meta: { channel: 'explore' as const, tag },
-      }))
+      const { songs, tag, boardName } = await fetchSongsFromRandomBoard(src)
+      return shuffleArray(songs).map(musicInfo => {
+        const meta = { channel: 'explore' as const, tag, boardName }
+        return {
+          musicInfo,
+          meta: { ...meta, reasonText: formatTrackReasonText(meta) },
+        }
+      })
     })())
   }
 
-  // 一路走未被拉黑的随机风格歌单
   tasks.push((async() => {
     const exploreTags = await getAvailableExploreTagNames()
     const randomTag = pickRandom(exploreTags.length ? exploreTags : SEED_TAGS) ?? '流行'
     const { songs, tag } = await fetchSongsByTag(randomTag)
-    return shuffleArray(songs).map(musicInfo => ({
-      musicInfo,
-      meta: { channel: 'explore' as const, tag },
-    }))
+    return shuffleArray(songs).map(musicInfo => {
+      const meta = { channel: 'explore' as const, tag }
+      return {
+        musicInfo,
+        meta: { ...meta, reasonText: formatTrackReasonText(meta) },
+      }
+    })
   })())
 
   const results = await Promise.allSettled(tasks)
@@ -383,50 +415,168 @@ const recallChannelExplore = async(sourceCount = 2): Promise<RoamCandidate[]> =>
   return shuffleArray(out)
 }
 
+const pickNostalgiaSong = async(
+  seenIds: Set<string>,
+  seenFps: Set<string>,
+  batchSingers: Set<string>,
+  excludeIds?: Set<string>,
+): Promise<RoamCandidate | null> => {
+  try {
+    const loveList = await getListMusics(LIST_IDS.LOVE).catch(() => [] as LX.Music.MusicInfo[])
+    let pool: LX.Music.MusicInfoOnline[] = loveList.filter(
+      (m): m is LX.Music.MusicInfoOnline => m.source !== 'local',
+    )
+
+    if (pool.length < 5) {
+      const userLists = await getUserLists().catch(() => [] as LX.List.UserListInfo[])
+      const extraLists = await Promise.all(
+        userLists.slice(0, 6).map(async u => getListMusics(u.id).catch(() => [] as LX.Music.MusicInfo[])),
+      )
+      for (const list of extraLists) {
+        for (const item of list) {
+          if (item.source !== 'local') pool.push(item)
+        }
+      }
+    }
+
+    if (!pool.length) return null
+    pool = shuffleArray(pool)
+
+    for (const song of pool) {
+      if (!isValidRoamSong(song, seenIds, seenFps, excludeIds)) continue
+      const primaryKey = getPrimarySingerKey(song.singer)
+      if (primaryKey && batchSingers.has(primaryKey)) continue
+
+      seenIds.add(song.id)
+      const fp = getMusicFingerprint(song)
+      if (fp.length > 1) seenFps.add(fp)
+      if (primaryKey) batchSingers.add(primaryKey)
+      recordRecentSinger(song.singer)
+
+      return {
+        musicInfo: song,
+        meta: {
+          channel: 'nostalgia',
+          tag: inferMusicTags(song)[0],
+          reasonText: '💖 红心回味',
+        },
+      }
+    }
+  } catch {
+    // 收藏为空或读取失败则跳过回味
+  }
+  return null
+}
+
 const pickFromPool = (
   pool: RoamCandidate[],
   limit: number,
   result: RoamCandidate[],
   seenIds: Set<string>,
   seenFps: Set<string>,
-  batchSingerCount: Map<string, number>,
+  batchSingers: Set<string>,
   excludeIds?: Set<string>,
+  options: { skipArtistCooldown?: boolean } = {},
 ) => {
   let added = 0
   for (const item of pool) {
     if (added >= limit) break
-    if (!isValidRoamSong(item.musicInfo, seenIds, seenFps, excludeIds)) continue
+    if (!isValidRoamSong(item.musicInfo, seenIds, seenFps, excludeIds, options)) continue
 
-    const primarySinger = (splitSingers(item.musicInfo.singer)[0] ?? '').toLowerCase()
-    if (primarySinger && (batchSingerCount.get(primarySinger) ?? 0) >= 2) continue
+    const primaryKey = getPrimarySingerKey(item.musicInfo.singer)
+    if (!options.skipArtistCooldown && primaryKey && batchSingers.has(primaryKey)) continue
 
     seenIds.add(item.musicInfo.id)
     const fp = getMusicFingerprint(item.musicInfo)
     if (fp.length > 1) seenFps.add(fp)
-    if (primarySinger) {
-      batchSingerCount.set(primarySinger, (batchSingerCount.get(primarySinger) ?? 0) + 1)
-    }
+    if (primaryKey) batchSingers.add(primaryKey)
+    recordRecentSinger(item.musicInfo.singer)
 
     result.push(item)
     added++
   }
 }
 
-export const recallBatch = async(count = 8, excludeIds?: Set<string>): Promise<RoamCandidate[]> => {
-  const positiveSingers = getPositiveSingers()
-  const positiveTags = getPositiveTags()
-  const profile = getProfileSnapshot()
+export const recallSimilarBatch = async(
+  seedMusic: LX.Music.MusicInfo,
+  count = 2,
+  excludeIds?: Set<string>,
+): Promise<RoamCandidate[]> => {
+  const rawSongs = await fetchSimilarRawSongs(seedMusic)
+  if (!rawSongs.length) return []
 
+  const candidates = shuffleArray(buildSimilarCandidates(seedMusic, rawSongs))
+  const seenIds = new Set<string>([seedMusic.id])
+  const seenFps = new Set<string>([getMusicFingerprint(seedMusic)])
+  const batchSingers = new Set<string>()
+  const result: RoamCandidate[] = []
+
+  pickFromPool(candidates, count, result, seenIds, seenFps, batchSingers, excludeIds)
+  if (result.length < count) {
+    pickFromPool(candidates, count - result.length, result, seenIds, seenFps, batchSingers, excludeIds, {
+      skipArtistCooldown: true,
+    })
+  }
+  return result
+}
+
+export interface RecallBatchOptions {
+  excludeIds?: Set<string>
+  lockedTag?: string | null
+  lockedSeedSong?: LX.Music.MusicInfoOnline | null
+}
+
+export const recallBatch = async(count = 8, options: RecallBatchOptions = {}): Promise<RoamCandidate[]> => {
+  const { excludeIds, lockedTag, lockedSeedSong } = options
   const seenIds = new Set<string>()
   const seenFps = new Set<string>()
-  const batchSingerCount = new Map<string, number>()
-  const result: RoamCandidate[] = []
+  const batchSingers = new Set<string>()
+  const rawNewSongs: RoamCandidate[] = []
+
+  // 锁死当前曲风 / 相似单曲模式
+  if (Boolean(lockedTag) || Boolean(lockedSeedSong)) {
+    const tasks: Array<Promise<RoamCandidate[]>> = []
+    if (lockedTag) {
+      tasks.push(recallChannelTag(count, lockedTag))
+      tasks.push(recallChannelTag(count, lockedTag))
+    }
+    if (lockedSeedSong) {
+      tasks.push(
+        fetchSimilarRawSongs(lockedSeedSong)
+          .then(songs => buildSimilarCandidates(lockedSeedSong, songs))
+          .catch(() => [] as RoamCandidate[]),
+      )
+    }
+    const settled = await Promise.allSettled(tasks)
+    const lockedPool: RoamCandidate[] = []
+    for (const r of settled) {
+      if (r.status === 'fulfilled') lockedPool.push(...r.value)
+    }
+    const shuffledLocked = shuffleArray(lockedPool)
+    pickFromPool(shuffledLocked, count, rawNewSongs, seenIds, seenFps, batchSingers, excludeIds)
+    // 小众锁死模式候选不足时降级放宽 15 首同歌手冷却
+    if (rawNewSongs.length < count) {
+      pickFromPool(shuffledLocked, count - rawNewSongs.length, rawNewSongs, seenIds, seenFps, batchSingers, excludeIds, {
+        skipArtistCooldown: true,
+      })
+    }
+    if (rawNewSongs.length < count) {
+      const fallback = await recallChannelExplore(2)
+      pickFromPool(fallback, count - rawNewSongs.length, rawNewSongs, seenIds, seenFps, batchSingers, excludeIds)
+    }
+    return shuffleArray(rawNewSongs)
+  }
+
+  const slot = getCurrentTimeSlot()
+  const positiveSingers = getPositiveSingers(slot)
+  const positiveTags = getPositiveTags(slot)
+  const profile = getProfileSnapshot()
 
   const isColdProfile = positiveSingers.length < 3 && positiveTags.length < 2
 
   if (isColdProfile) {
     const explorePool = await recallChannelExplore(3)
-    pickFromPool(explorePool, count, result, seenIds, seenFps, batchSingerCount, excludeIds)
+    pickFromPool(explorePool, count, rawNewSongs, seenIds, seenFps, batchSingers, excludeIds)
   } else {
     const exploreRatio = profile.totalListened > 50
       ? 0.25
@@ -453,22 +603,38 @@ export const recallBatch = async(count = 8, excludeIds?: Set<string>): Promise<R
     const tagPool = tagRes.status === 'fulfilled' ? tagRes.value : []
     const explorePool = exploreRes.status === 'fulfilled' ? exploreRes.value : []
 
-    pickFromPool(singerPool, singerQuota, result, seenIds, seenFps, batchSingerCount, excludeIds)
-    pickFromPool(tagPool, tagQuota, result, seenIds, seenFps, batchSingerCount, excludeIds)
-    pickFromPool(explorePool, exploreQuota, result, seenIds, seenFps, batchSingerCount, excludeIds)
+    pickFromPool(singerPool, singerQuota, rawNewSongs, seenIds, seenFps, batchSingers, excludeIds)
+    pickFromPool(tagPool, tagQuota, rawNewSongs, seenIds, seenFps, batchSingers, excludeIds)
+    pickFromPool(explorePool, exploreQuota, rawNewSongs, seenIds, seenFps, batchSingers, excludeIds)
 
-    // 某一路不足时用其他通道剩余候选补足
-    if (result.length < count) {
+    if (rawNewSongs.length < count) {
       const leftover = shuffleArray([...singerPool, ...tagPool, ...explorePool])
-      pickFromPool(leftover, count - result.length, result, seenIds, seenFps, batchSingerCount, excludeIds)
+      pickFromPool(leftover, count - rawNewSongs.length, rawNewSongs, seenIds, seenFps, batchSingers, excludeIds)
     }
   }
 
-  // 全网兜底探索（最多补拉 2 轮）
-  for (let round = 0; round < 2 && result.length < count; round++) {
+  for (let round = 0; round < 2 && rawNewSongs.length < count; round++) {
     const fallbackPool = await recallChannelExplore(2)
-    pickFromPool(fallbackPool, count - result.length, result, seenIds, seenFps, batchSingerCount, excludeIds)
+    pickFromPool(fallbackPool, count - rawNewSongs.length, rawNewSongs, seenIds, seenFps, batchSingers, excludeIds)
   }
 
-  return shuffleArray(result)
+  // 4:1 新歌 + 红心老歌穿插混播
+  const mixed: RoamCandidate[] = []
+  const shuffledNew = shuffleArray(rawNewSongs)
+  let sinceNostalgia = newSongsSinceNostalgia
+  for (const item of shuffledNew) {
+    if (mixed.length >= count) break
+    mixed.push(item)
+    sinceNostalgia += 1
+    if (sinceNostalgia >= 4 && mixed.length < count) {
+      const oldSong = await pickNostalgiaSong(seenIds, seenFps, batchSingers, excludeIds)
+      if (oldSong) {
+        mixed.push(oldSong)
+      }
+      sinceNostalgia = 0
+    }
+  }
+  newSongsSinceNostalgia = sinceNostalgia
+
+  return mixed
 }

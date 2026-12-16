@@ -13,7 +13,7 @@ export default ({ icon, color, onPress }: {
 }) => {
   return (
     <TouchableOpacity onPress={onPress} style={{ ...styles.button, width: HEADER_HEIGHT }}>
-      <Icon name={icon} color={color} size={18} />
+      <Icon name={icon} color={color ?? 'rgba(255,255,255,0.9)'} size={18} />
     </TouchableOpacity>
   )
 }

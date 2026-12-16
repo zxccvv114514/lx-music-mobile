@@ -28,6 +28,7 @@ import { checkIgnoringBatteryOptimization, checkNotificationPermission, debounce
 import { LIST_IDS } from '@/config/constant'
 import { addListMusics, removeListMusics } from '@/core/list'
 import { addDislikeInfo } from '@/core/dislikeList'
+import { fadeInToTarget, fadeOutForTransition, prepareFadeIn } from '@/core/roam/audioFade'
 
 // import { checkMusicFileAvailable } from '@renderer/utils/music'
 
@@ -409,6 +410,9 @@ const handlePlayNext = async(playMusicInfo: LX.Player.PlayMusicInfo) => {
  * @returns
  */
 export const playNext = async(isAutoToggle = false): Promise<void> => {
+  if (!isAutoToggle && playerState.isPlay) {
+    await fadeOutForTransition()
+  }
   if (playerState.tempPlayList.length) { // 如果稍后播放列表存在歌曲则直接播放改列表的歌曲
     const playMusicInfo = playerState.tempPlayList[0]
     removeTempPlayList(0)
@@ -508,6 +512,9 @@ export const playNext = async(isAutoToggle = false): Promise<void> => {
  * 上一曲
  */
 export const playPrev = async(isAutoToggle = false): Promise<void> => {
+  if (!isAutoToggle && playerState.isPlay) {
+    await fadeOutForTransition()
+  }
   const playMusicInfo = playerState.playMusicInfo
   if (playMusicInfo.musicInfo == null) return handleToggleStop()
   const playInfo = playerState.playInfo
@@ -600,13 +607,19 @@ export const play = () => {
     if (createGettingUrlId(playerState.playMusicInfo.musicInfo) != global.lx.gettingUrlId) setMusicUrl(playerState.playMusicInfo.musicInfo)
     return
   }
-  void setPlay()
+  prepareFadeIn()
+  void setPlay().then(() => {
+    fadeInToTarget()
+  })
 }
 
 /**
  * 暂停播放
  */
 export const pause = async() => {
+  if (playerState.isPlay) {
+    await fadeOutForTransition()
+  }
   await setPause()
 }
 

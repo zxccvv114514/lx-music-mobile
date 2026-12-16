@@ -7,11 +7,13 @@ import initPlayer from './player'
 import dataInit from './dataInit'
 import initSync from './sync'
 import initCommonState from './common'
-import { initRoam } from '@/core/roam'
+import { autoLaunchRoamOnStartup, initRoam, isAutoLaunchEnabled } from '@/core/roam'
 import { initDeeplink } from './deeplink'
 import { setApiSource } from '@/core/apiSource'
 import commonActions from '@/store/common/action'
+import commonState from '@/store/common/state'
 import settingState from '@/store/setting/state'
+import { navigations } from '@/navigation'
 import { checkUpdate } from '@/core/version'
 import { bootLog } from '@/utils/bootLog'
 import { cheatTip } from '@/utils/tools'
@@ -24,6 +26,15 @@ const handlePushedHomeScreen = async() => {
       isFirstPush = false
       void checkUpdate()
       void initDeeplink()
+      if (isAutoLaunchEnabled()) {
+        void autoLaunchRoamOnStartup()
+        setTimeout(() => {
+          const homeId = commonState.componentIds.home
+          if (homeId && !commonState.componentIds.playDetail) {
+            navigations.pushPlayDetailScreen(homeId, true)
+          }
+        }, 350)
+      }
     }
   } else {
     if (isFirstPush) isFirstPush = false

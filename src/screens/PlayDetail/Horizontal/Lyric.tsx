@@ -4,7 +4,7 @@ import { View, FlatList, type FlatListProps, type NativeSyntheticEvent, type Nat
 import { type Line, useLrcPlay, useLrcSet } from '@/plugins/lyric'
 import { createStyle } from '@/utils/tools'
 // import { useComponentIds } from '@/store/common/hook'
-import { useTheme } from '@/store/theme/hook'
+// import { useTheme } from '@/store/theme/hook'
 import { useSettingValue } from '@/store/setting/hook'
 import { AnimatedColorText } from '@/components/common/Text'
 import { setSpText } from '@/utils/pixelRatio'
@@ -23,25 +23,23 @@ interface LineProps {
   activeLine: number
   onLayout: (lineNum: number, height: number, width: number) => void
 }
+const getDepthOpacity = (dist: number): number => {
+  if (dist === 0) return 1
+  if (dist === 1) return 0.55
+  if (dist === 2) return 0.35
+  return 0.20
+}
+
 const LrcLine = memo(({ line, lineNum, activeLine, onLayout }: LineProps) => {
-  const theme = useTheme()
   const lrcFontSize = useSettingValue('playDetail.horizontal.style.lrcFontSize')
   const textAlign = useSettingValue('playDetail.style.align')
-  const size = lrcFontSize / 10
-  const lineHeight = setSpText(size) * 1.3
+  const baseSize = lrcFontSize / 10
+  const dist = Math.abs(lineNum - activeLine)
+  const isActive = dist === 0
+  const size = isActive ? baseSize * 1.12 : baseSize
+  const lineHeight = setSpText(size) * 1.38
 
-  const colors = useMemo(() => {
-    const active = activeLine == lineNum
-    return active ? [
-      theme['c-primary'],
-      theme['c-primary-alpha-200'],
-      1,
-    ] as const : [
-      theme['c-350'],
-      theme['c-300'],
-      0.6,
-    ] as const
-  }, [activeLine, lineNum, theme])
+  const lineOpacity = useMemo(() => getDepthOpacity(dist), [dist])
 
   const handleLayout = ({ nativeEvent }: LayoutChangeEvent) => {
     onLayout(lineNum, nativeEvent.layout.height, nativeEvent.layout.width)
@@ -55,22 +53,30 @@ const LrcLine = memo(({ line, lineNum, activeLine, onLayout }: LineProps) => {
         ...styles.lineText,
         textAlign,
         lineHeight,
-      }} textBreakStrategy="simple" color={colors[0]} opacity={colors[2]} size={size}>{line.text}</AnimatedColorText>
+        fontWeight: isActive ? '700' : '400',
+        textShadowColor: isActive ? 'rgba(0, 0, 0, 0.65)' : 'rgba(0, 0, 0, 0.45)',
+        textShadowOffset: { width: 0, height: 1 },
+        textShadowRadius: isActive ? 4 : 2,
+      }} textBreakStrategy="simple" color="#ffffff" opacity={lineOpacity} size={size}>{line.text}</AnimatedColorText>
       {
         line.extendedLyrics.map((lrc, index) => {
+          const transSize = baseSize * 0.78
           return (<AnimatedColorText style={{
             ...styles.lineTranslationText,
             textAlign,
-            lineHeight: lineHeight * 0.8,
-          }} textBreakStrategy="simple" key={index} color={colors[1]} opacity={colors[2]} size={size * 0.8}>{lrc}</AnimatedColorText>)
+            lineHeight: setSpText(transSize) * 1.35,
+            textShadowColor: 'rgba(0, 0, 0, 0.55)',
+            textShadowOffset: { width: 0, height: 1 },
+            textShadowRadius: 2,
+          }} textBreakStrategy="simple" key={index} color="rgba(255,255,255,0.92)" opacity={lineOpacity * 0.78} size={transSize}>{lrc}</AnimatedColorText>)
         })
       }
     </View>
   )
 }, (prevProps, nextProps) => {
-  return prevProps.line === nextProps.line &&
-    prevProps.activeLine != nextProps.lineNum &&
-    nextProps.activeLine != nextProps.lineNum
+  const prevTier = Math.min(3, Math.abs(prevProps.activeLine - prevProps.lineNum))
+  const nextTier = Math.min(3, Math.abs(nextProps.activeLine - nextProps.lineNum))
+  return prevProps.line === nextProps.line && prevTier === nextTier
 })
 const wait = async() => new Promise(resolve => setTimeout(resolve, 100))
 
@@ -302,23 +308,15 @@ const styles = createStyle({
     paddingTop: '100%',
   },
   line: {
-    paddingTop: 10,
-    paddingBottom: 10,
+    paddingTop: 13,
+    paddingBottom: 13,
     // opacity: 0,
   },
   lineText: {
     textAlign: 'center',
-    // fontSize: 16,
-    // lineHeight: 20,
-    // paddingTop: 5,
-    // paddingBottom: 5,
-    // opacity: 0,
   },
   lineTranslationText: {
     textAlign: 'center',
-    // fontSize: 13,
-    // lineHeight: 17,
-    paddingTop: 5,
-    // paddingBottom: 5,
+    paddingTop: 6,
   },
 })

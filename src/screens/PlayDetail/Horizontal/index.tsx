@@ -1,5 +1,5 @@
 import { memo, useEffect } from 'react'
-import { View, AppState } from 'react-native'
+import { Animated, View, AppState } from 'react-native'
 import { screenkeepAwake, screenUnkeepAwake } from '@/utils/nativeModules/utils'
 import StatusBar from '@/components/common/StatusBar'
 import MoreBtn from './MoreBtn'
@@ -11,16 +11,28 @@ import PageContent from '@/components/PageContent'
 import commonState, { type InitState as CommonState } from '@/store/common/state'
 
 import Pic from './Pic'
-// import ControlBtn from './ControlBtn'
 import Lyric from './Lyric'
 import Player from './Player'
+import PictorialBackground from '../components/PictorialBackground'
+import WeatherParticleLayer from '../components/WeatherParticleLayer'
+import GodCommentCard from '../components/GodCommentCard'
+import { BlankFrameView, HeartBloomView } from '../components/ImmersiveFrameOverlay'
+import { useImmersiveGestures } from '../components/useImmersiveGestures'
 import { createStyle } from '@/utils/tools'
 import { marginLeftRaw } from './constant'
 import { useStatusbarHeight } from '@/store/common/hook'
-// import MoreBtn from './MoreBtn2'
 
 export default memo(({ componentId }: { componentId: string }) => {
   const statusBarHeight = useStatusbarHeight()
+  const {
+    frameMode,
+    controlsOpacity,
+    heartScale,
+    heartOpacity,
+    panHandlers,
+    onStageTouchStart,
+    onStageTouchEnd,
+  } = useImmersiveGestures()
 
   useEffect(() => {
     setComponentId(COMPONENT_IDS.playDetail, componentId)
@@ -54,28 +66,58 @@ export default memo(({ componentId }: { componentId: string }) => {
   return (
     <PageContent>
       <StatusBar />
-      <View style={{ ...styles.container, paddingTop: statusBarHeight }}>
-        <View style={styles.left}>
-          <Header />
-          <View style={styles.leftContent}>
-            <MoreBtn />
-            <Pic componentId={componentId} />
+      <View style={styles.root} {...panHandlers}>
+        <PictorialBackground />
+        <WeatherParticleLayer />
+
+        <Animated.View
+          style={{ ...styles.container, paddingTop: statusBarHeight, opacity: controlsOpacity }}
+          pointerEvents={frameMode ? 'none' : 'auto'}
+        >
+          <View style={styles.left}>
+            <Header />
+            <View style={styles.leftContent}>
+              <MoreBtn />
+              <Pic componentId={componentId} />
+            </View>
+            <Player />
           </View>
-          <Player />
-          {/* <View style={styles.controlBtn} nativeID="pageIndicator">
-            <MoreBtn />
-            <ControlBtn />
-          </View> */}
-        </View>
-        <View style={styles.right}>
-          <Lyric />
-        </View>
+          <View
+            style={styles.right}
+            onTouchStart={onStageTouchStart}
+            onTouchEnd={onStageTouchEnd}
+          >
+            <Lyric />
+            <View
+              onTouchStart={(e) => { e.stopPropagation() }}
+              onTouchEnd={(e) => { e.stopPropagation() }}
+            >
+              <GodCommentCard />
+            </View>
+          </View>
+        </Animated.View>
+
+        {frameMode && (
+          <View
+            style={styles.frameTapLayer}
+            onTouchStart={onStageTouchStart}
+            onTouchEnd={onStageTouchEnd}
+          >
+            <BlankFrameView visible={frameMode} />
+          </View>
+        )}
+
+        <HeartBloomView scale={heartScale} opacity={heartOpacity} />
       </View>
     </PageContent>
   )
 })
 
 const styles = createStyle({
+  root: {
+    flex: 1,
+    position: 'relative',
+  },
   container: {
     flex: 1,
     flexDirection: 'row',
@@ -84,26 +126,23 @@ const styles = createStyle({
     flex: 1,
     width: '45%',
     paddingBottom: 10,
-    // backgroundColor: 'rgba(0,0,0,0.1)',
   },
   leftContent: {
     flexShrink: 1,
     flexGrow: 0,
     marginLeft: marginLeftRaw,
-    // flexDirection: 'row',
-    // backgroundColor: 'rgba(0,0,0,0.1)',
-    // alignItems: 'center',
   },
   right: {
     width: '55%',
     flexGrow: 0,
     flexShrink: 0,
   },
-  controlBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    // backgroundColor: '#eee',
+  frameTapLayer: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
+    zIndex: 25,
   },
 })

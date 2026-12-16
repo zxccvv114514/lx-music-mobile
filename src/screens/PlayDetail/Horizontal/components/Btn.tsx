@@ -1,7 +1,6 @@
 import { TouchableOpacity } from 'react-native'
 import { Icon } from '@/components/common/Icon'
 import { createStyle } from '@/utils/tools'
-import { useTheme } from '@/store/theme/hook'
 import { scaleSizeW } from '@/utils/pixelRatio'
 
 import { HEADER_HEIGHT } from '@/config/constant'
@@ -15,10 +14,9 @@ export default ({ icon, size, color, onPress, onLongPress }: {
   onPress: () => void
   onLongPress?: () => void
 }) => {
-  const theme = useTheme()
   return (
     <TouchableOpacity style={{ ...styles.cotrolBtn, width: BTN_WIDTH, height: BTN_WIDTH }} activeOpacity={0.5} onPress={onPress} onLongPress={onLongPress}>
-      <Icon name={icon} color={color ?? theme['c-550']} size={size ?? BTN_ICON_SIZE} />
+      <Icon name={icon} color={color ?? 'rgba(255,255,255,0.9)'} size={size ?? BTN_ICON_SIZE} />
     </TouchableOpacity>
   )
 }
